@@ -134,8 +134,10 @@ class ListingRepository:
                 (source_id, payload, fingerprint, state, reason, attempts, next_at, discovered_at))
 
     def due_detail_tasks(self, limit=5):
-        return list(self._connection.execute('SELECT * FROM detail_tasks WHERE next_attempt_at<=? ORDER BY next_attempt_at LIMIT ?',
-            (datetime.now(timezone.utc).isoformat(), limit)))
+        return list(self._connection.execute(
+            "SELECT * FROM detail_tasks WHERE state != 'abandoned' AND next_attempt_at<=? ORDER BY attempts ASC, next_attempt_at ASC LIMIT ?",
+            (datetime.now(timezone.utc).isoformat(), limit),
+        ))
 
     def clear_detail_task(self, source_id):
         with self._connection:

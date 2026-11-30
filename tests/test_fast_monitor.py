@@ -452,3 +452,23 @@ def test_stale_listings_skipped_for_telegram_notification(tmp_path, monkeypatch)
         assert "📉 降價通知" in sent[-1]
         assert repo.get(stale_listing.source, stale_listing.source_id)['notified_price'] == 29000
 
+
+def test_retry_detail_abandons_after_max_attempts_and_keeps_fingerprint(tmp_path):
+    with ListingRepository(tmp_path/'db') as repo:
+        monitor = bare_monitor(repo)
+        item = RawMarketplaceListing(source_id='zombie', title='iPhone 18 Pro 256G', price=39000, url='https://test')
+        for _ in range(5):
+            monitor.retry_detail(item, 'missing_item_data')
+        task = repo.get_detail_task(item.source_id)
+        assert task['state'] == 'abandoned'
+        assert task['attempts'] == 5
+        with repo._connection:
+            repo._connection.execute("UPDATE detail_tasks SET next_attempt_at='2000-01-01T00:00:00+00:00'")
+        assert repo.due_detail_tasks(10) == []
+        # Same card should stay ignored without reopening detail page
+        monitor.enqueue(item)
+        assert not monitor.detail_queue
+        # Price drop re-triggers detail fetch
+        monitor.enqueue(replace(item, price=37000))
+        assert len(monitor.detail_queue) == 1
+

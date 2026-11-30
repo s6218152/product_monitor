@@ -138,12 +138,23 @@ class FastMonitor:
         same_kind = old and (old['reason'] == reason or
             (not missing_fields and old['state'] in ('transient_retry', 'cooldown')))
         attempts = old['attempts'] + 1 if same_kind else 1
-        if reason == 'listing_unavailable':
+        discovered_dt = (
+            datetime.fromisoformat(old['discovered_at']) if old and old['discovered_at']
+            else self.discovery_times.get(item.source_id, datetime.now(timezone.utc))
+        )
+        age_seconds = (datetime.now(timezone.utc) - discovered_dt).total_seconds()
+        if reason == 'listing_unavailable' and attempts >= 2:
+            state, delay = 'abandoned', 86400 * 365
+        elif reason == 'listing_unavailable':
             state, delay = 'unavailable', 21600
+        elif missing_fields and attempts >= 3:
+            state, delay = 'abandoned', 86400 * 365
         elif missing_fields and attempts >= 2:
             state, delay = 'awaiting_data', 21600
         elif missing_fields:
             state, delay = 'confirm_missing', 30
+        elif attempts >= 5 or age_seconds > 86400:
+            state, delay = 'abandoned', 86400 * 365
         elif attempts >= 3:
             state, delay = 'cooldown', 900
         else:
@@ -151,7 +162,7 @@ class FastMonitor:
         payload = asdict(item)
         if payload['created_at']:
             payload['created_at'] = payload['created_at'].isoformat()
-        discovered = self.discovery_times.get(item.source_id, datetime.now(timezone.utc)).isoformat()
+        discovered = discovered_dt.isoformat()
         self.repository.defer_detail(source_id=item.source_id, payload=json.dumps(payload), fingerprint=self.fingerprint(item),
             state=state, reason=reason, attempts=attempts, delay_seconds=delay, discovered_at=discovered)
         self.queued.discard(item.source_id)
