@@ -41,22 +41,38 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(500, {'error': str(error)})
         self.respond(404, {'error': '找不到頁面'})
 
-    def do_POST(self):
-        if self.path != '/api/settings':
-            return self.respond(404, {'error': '找不到頁面'})
-        # JSON-only and same-origin requests prevent cross-site form submissions.
+    def _read_json_body(self):
+        """Validate same-origin and JSON content type, then parse request body."""
         origin = self.headers.get('Origin')
         allowed_origins = {f'http://127.0.0.1:{self.server.server_port}', f'http://localhost:{self.server.server_port}'}
         allowed_origins.update(value.strip() for value in os.getenv('WEB_ALLOWED_ORIGINS', '').split(',') if value.strip())
         if origin and origin not in allowed_origins:
-            return self.respond(403, {'error': '不允許跨網站儲存設定'})
+            self.respond(403, {'error': '不允許跨網站儲存設定'})
+            return None
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
-            return self.respond(415, {'error': '需要 JSON 格式'})
+            self.respond(415, {'error': '需要 JSON 格式'})
+            return None
+        length = int(self.headers.get('Content-Length', '0'))
+        if not 0 < length <= 65536:
+            raise ValueError('設定大小不正確')
+        return json.loads(self.rfile.read(length))
+
+    def do_POST(self):
+        if self.path not in ('/api/settings', '/api/control'):
+            return self.respond(404, {'error': '找不到頁面'})
         try:
-            length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 65536:
-                raise ValueError('設定大小不正確')
-            value = save_config(json.loads(self.rfile.read(length)))
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            if self.path == '/api/control':
+                from app.monitor_status import pause_monitor, resume_monitor
+                action = payload.get('action') if isinstance(payload, dict) else None
+                if action == 'pause':
+                    return self.respond(200, {'ok': True, **pause_monitor()})
+                if action == 'resume':
+                    return self.respond(200, {'ok': True, **resume_monitor()})
+                raise ValueError('無效的控制指令')
+            value = save_config(payload)
             self.respond(200, value)
         except (ValueError, TypeError) as error:
             self.respond(400, {'error': str(error)})

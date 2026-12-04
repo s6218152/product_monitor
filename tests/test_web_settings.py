@@ -105,3 +105,40 @@ def test_query_only_change_preserves_default_filters(tmp_path, monkeypatch):
     assert rejection_reason('iPhone 17 Pro Max 256GB', 30000, '新竹市') is None
     assert rejection_reason('iPhone 17 Pro Max 256GB', 30000, '臺北市') == 'location'
     assert rejection_reason('Sony A7', 1000, '新竹市') == 'model'
+
+
+def test_web_pause_and_resume_control(tmp_path, monkeypatch):
+    monkeypatch.setenv('MONITOR_STATUS_PATH', str(tmp_path / 'monitor-status.json'))
+    server = HTTPServer(('127.0.0.1', 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    try:
+        assert 'toggle-pause' in urlopen(base).read().decode()
+        assert json.load(urlopen(base + '/api/status'))['paused'] is False
+
+        pause_req = Request(base + '/api/control', json.dumps({'action': 'pause'}).encode(),
+                            {'Content-Type': 'application/json'})
+        with urlopen(pause_req) as response:
+            assert response.status == 200
+            assert json.load(response)['paused'] is True
+        assert (tmp_path / 'fast_monitor.pause').exists()
+        assert json.load(urlopen(base + '/api/status'))['paused'] is True
+
+        resume_req = Request(base + '/api/control', json.dumps({'action': 'resume'}).encode(),
+                             {'Content-Type': 'application/json'})
+        with urlopen(resume_req) as response:
+            assert response.status == 200
+            assert json.load(response)['paused'] is False
+        assert not (tmp_path / 'fast_monitor.pause').exists()
+        assert json.load(urlopen(base + '/api/status'))['paused'] is False
+
+        bad_req = Request(base + '/api/control', json.dumps({'action': 'invalid'}).encode(),
+                          {'Content-Type': 'application/json'})
+        with pytest.raises(HTTPError) as error:
+            urlopen(bad_req)
+        assert error.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

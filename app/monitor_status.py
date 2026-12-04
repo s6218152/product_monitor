@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import signal
 import socket
 import time
 
@@ -15,6 +16,49 @@ LOGGER = logging.getLogger(__name__)
 
 def status_path():
     return Path(os.getenv('MONITOR_STATUS_PATH', str(config_path().with_name('monitor-status.json'))))
+
+
+def pause_path():
+    return status_path().with_name('fast_monitor.pause')
+
+
+def pid_path():
+    return status_path().with_name('fast_monitor.pid')
+
+
+def is_paused():
+    return pause_path().exists()
+
+
+def pause_monitor():
+    """Create the pause flag file and terminate the active supervisor process if running."""
+    pause = pause_path()
+    pause.parent.mkdir(parents=True, exist_ok=True)
+    pause.touch()
+    stopped_pid = None
+    pid_file = pid_path()
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text(encoding='utf-8').strip())
+        except (OSError, ValueError):
+            pid = None
+        if pid is not None:
+            proc = Path(f'/proc/{pid}')
+            if proc.exists() and proc.stat().st_uid == os.getuid():
+                try:
+                    args = (proc / 'cmdline').read_bytes().split(b'\0')
+                    if any(Path(os.fsdecode(arg)).name == 'fast_supervisor.py' for arg in args if arg) and b'run' in args:
+                        os.kill(pid, signal.SIGTERM)
+                        stopped_pid = pid
+                except (OSError, ProcessLookupError):
+                    pass
+    return {'paused': True, 'stopped_pid': stopped_pid}
+
+
+def resume_monitor():
+    """Remove the pause flag file so cron automatically resumes the monitor."""
+    pause_path().unlink(missing_ok=True)
+    return {'paused': False}
 
 
 def stamp():
@@ -82,8 +126,9 @@ def report_status(settings, scheduler):
 
 def read_status():
     path = status_path()
+    paused = is_paused()
     if not path.exists():
-        return {'state': 'unknown', 'message': '尚未收到監控回報。請啟動或更新常駐監控程式。'}
+        return {'state': 'unknown', 'paused': paused, 'message': '尚未收到監控回報。請啟動或更新常駐監控程式。'}
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(data['heartbeat_at'])).total_seconds()
@@ -101,6 +146,7 @@ def read_status():
         from app.group_names import read_names
         data['group_names'] = read_names()
         data['heartbeat_age_seconds'] = round(age)
+        data['paused'] = paused
         configured = read_config()
         desired_query = configured['marketplace_query'] if configured else 'iPhone 17 Pro Max'
         data['marketplace_pending'] = desired_query != data.get('marketplace_query')
@@ -108,4 +154,4 @@ def read_status():
             configured is not None and [g['url'] for g in configured['groups']] != data['groups'])
         return data
     except (OSError, ValueError, KeyError, TypeError):
-        return {'state': 'unknown', 'message': '無法讀取監控回報，請檢查監控程序與設定檔。'}
+        return {'state': 'unknown', 'paused': paused, 'message': '無法讀取監控回報，請檢查監控程序與設定檔。'}
